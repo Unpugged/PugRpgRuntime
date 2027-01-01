@@ -26,7 +26,8 @@ u32 __ctru_heap_size = 0;
 u32 __stacksize__ = 1024 * 1024;
 
 char save_dir[256];
-char perf_build[64];   /* perf.c writes it into recordings */
+char perf_build[64];   /* perf.c writes these two into recordings */
+const char perf_git[] = RUNTIME_GIT;
 
 void wait_for_button(void)
 {

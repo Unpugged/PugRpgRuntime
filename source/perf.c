@@ -253,12 +253,12 @@ typedef struct
 
 static bool save(const char* path)
 {
-	static const char git[] = RUNTIME_GIT;
 	Head h = { "PUGPERF", 1, sizeof(Head), 16, CHUNK, chunk < CHUNKS ? chunk + 1 : CHUNKS, chunk, at, node_count, place_count, name_used,
 	           samples, cost_ticks / (SYSCLOCK_ARM11 / 1000000), longest / (SYSCLOCK_ARM11 / 1000000), full, units(t_last), HOST_NAME };
 	extern char perf_build[64];
+	extern const char perf_git[];            /* start.c: compiled anew for every version */
 	snprintf(h.build, sizeof(h.build), "%s", perf_build);
-	snprintf(h.git, sizeof(h.git), "%s", git);
+	snprintf(h.git, sizeof(h.git), "%s", perf_git);
 	time_t now = time(NULL);
 	struct tm* tm = gmtime(&now);            /* the 3DS clock is local time already */
 	strftime(h.made, sizeof(h.made), "%Y-%m-%d %H:%M:%S", tm);
