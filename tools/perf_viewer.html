@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recording viewer</title>
+<style>
+:root { --bg:#f6f7f8; --panel:#fff; --ink:#1d252c; --dim:#5d6a75; --line:#d5dbe0; --accent:#176b87; --pick:rgba(23,107,135,.16);
+  --script:#e08a2e; --draw:#5b9e62; --wait:#a9b4bd; }
+@media (prefers-color-scheme: dark) { :root { --bg:#14191d; --panel:#1c2328; --ink:#e4e9ed; --dim:#93a1ac; --line:#323c44; --accent:#5fb8d4;
+  --pick:rgba(95,184,212,.2); --script:#d98a3a; --draw:#62a86a; --wait:#56626c; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 "Segoe UI", system-ui, sans-serif; }
+header { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding:12px 16px; background:var(--panel); border-bottom:1px solid var(--line); }
+h1 { font-size:16px; margin:0; } h2 { font-size:14px; margin:0; }
+button, .file { font:inherit; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:5px 12px; cursor:pointer; }
+button:hover, .file:hover { border-color:var(--accent); } :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.file input { position:absolute; opacity:0; width:1px; height:1px; } .file:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
+#about { color:var(--dim); } main { padding:16px; display:grid; gap:16px; }
+section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; min-width:0; }
+.bar { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin-bottom:8px; }
+.bar label { display:flex; gap:6px; align-items:center; color:var(--dim); } .sp { flex:1; }
+input[type=search] { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); width:200px; }
+canvas { display:block; width:100%; } #time { height:150px; cursor:crosshair; touch-action:none; } #flameBox { max-height:62vh; overflow:auto; }
+.key { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; }
+#facts { font-variant-numeric:tabular-nums; } #facts b { font-size:16px; } #facts span { margin-right:18px; color:var(--dim); } #facts b { color:var(--ink); }
+.scroll { overflow:auto; max-height:420px; } table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); white-space:nowrap; } th { position:sticky; top:0; background:var(--panel); color:var(--dim); font-weight:600; }
+th.n, td.n { text-align:right; } th button { border:0; background:none; padding:0; color:inherit; font-weight:600; } th button[aria-pressed=true] { color:var(--accent); }
+#tip { position:fixed; pointer-events:none; background:var(--ink); color:var(--bg); padding:6px 10px; border-radius:6px; max-width:520px; display:none; z-index:5; white-space:pre-line; overflow-wrap:anywhere; }
+#empty { border:2px dashed var(--line); border-radius:10px; padding:56px 20px; text-align:center; color:var(--dim); } #empty b { color:var(--ink); } #bad { color:#c0392b; }
+[hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Recording viewer</h1>
+  <label class="file">Open recording<input type="file" id="pick" accept=".perf"></label>
+  <span id="about"></span>
+</header>
+<main>
+  <div id="empty"><p><b>Open a recording, or drop it here.</b></p>
+    <p>Tap Record on the 3DS, play the slow part, tap Stop.<br>The file is on the SD card: rpgcia/logs/&lt;build&gt;/recording-….perf</p><p id="bad" role="alert"></p></div>
+  <section id="sTime" hidden>
+    <div class="bar"><h2>Time per frame</h2>
+      <span><i class="key" style="background:var(--script)"></i>scripts</span><span><i class="key" style="background:var(--draw)"></i>listing what to draw</span><span><i class="key" style="background:var(--wait)"></i>waiting</span>
+      <span class="sp"></span><button id="slow">Select slowest second</button><button id="all">Select all</button></div>
+    <canvas id="time" tabindex="0" aria-label="Time per frame over the recording. Drag to select a part."></canvas>
+    <p id="facts"></p>
+  </section>
+  <section id="sFlame" hidden>
+    <div class="bar"><h2>Where the time went</h2><span id="zoomed"></span><span class="sp"></span>
+      <label><input type="checkbox" id="lines"> lines</label><input type="search" id="find" placeholder="Find a method or script" aria-label="Find a method or script"><button id="reset">Zoom out</button></div>
+    <div id="flameBox"><canvas id="flame" aria-label="Flame graph. The table below has the same data."></canvas></div>
+  </section>
+  <section id="sTop" hidden><h2>Most expensive methods</h2>
+    <div class="scroll"><table><thead><tr><th class="n"><button id="bySelf" aria-pressed="true">Own ms/frame</button></th><th class="n">Own</th><th class="n"><button id="byTotal" aria-pressed="false">With calls</button></th><th>Method</th><th>Script</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+</main>
+<div id="tip"></div>
+<script id="parser">
+/* The format is described in source/perf.c. */
+function parseRecording(buf) {
+  const v = new DataView(buf), u8 = new Uint8Array(buf), dec = new TextDecoder();
+  const str = (o, n) => { let e = o; while (e < o + n && u8[e]) e++; return dec.decode(u8.subarray(o, e)); };
+  if (buf.byteLength < 236 || str(0, 8) !== 'PUGPERF') throw new Error('This is not a recording.');
+  const names = ['version', 'head', 'unit', 'chunkWords', 'chunks', 'lastChunk', 'lastUsed', 'nodes', 'places', 'nameBytes', 'samples', 'costUs', 'longestUs', 'full', 'duration'];
+  const h = {}; names.forEach((n, i) => h[n] = v.getUint32(8 + i * 4, true));
+  if (h.version !== 1) throw new Error('This recording is from a different version of the recorder (' + h.version + ').');
+  h.engine = str(68, 16); h.build = str(84, 64); h.git = str(148, 64); h.made = str(212, 24);
+  let o = h.head;
+  if (buf.byteLength < o + h.nodes * 4 + h.places * 4 + h.nameBytes + h.chunks * h.chunkWords * 4) throw new Error('The recording is cut short: it was not saved completely.');
+  const parent = new Uint16Array(h.nodes), place = new Uint16Array(h.nodes);
+  for (let i = 0; i < h.nodes; i++, o += 4) { parent[i] = v.getUint16(o, true); place[i] = v.getUint16(o + 2, true); }
+  const at = []; for (let i = 0; i < h.places; i++, o += 4) at.push(v.getUint32(o, true));
+  const places = at.map(a => { const [name, file, line] = str(o + a, h.nameBytes - a).split('\t'); return { name: name || '?', file: file || '', line: +line || 0 }; });
+  o += h.nameBytes;
+  const ms = h.unit / 1000, samples = [], frames = [];
+  for (let c = 0; c < h.chunks; c++, o += h.chunkWords * 4) {
+    let t = 0;
+    for (let i = 0; i < h.chunkWords; i++) {
+      const w = v.getUint32(o + i * 4, true);
+      if (w === 0xFFFFFFFF) break;
+      if (w === 0xFFFF0002) { t = v.getUint32(o + ++i * 4, true); continue; }
+      if (w === 0xFFFF0001) {
+        const g = k => v.getUint32(o + (i + k) * 4, true), side = g(5);
+        frames.push({ end: g(1) * ms, script: g(2) * ms, draw: g(3) * ms, wait: g(4) * ms, helper: (side >>> 16) * ms, gpu: (side & 65535) * ms, free: g(6) });
+        i += 6; continue;
+      }
+      samples.push({ at: t * ms, ms: (w & 65535) * ms, node: w >>> 16 }); t += w & 65535;
+    }
+  }
+  return { head: h, parent, place, places, samples, frames, from: samples.length ? samples[0].at : 0, to: h.duration * ms };
+}
+/* Joins call stacks by method (the recorder tells lines apart). */
+function makeTree(rec, lines) {
+  const tree = [{ name: 'Everything', file: '', line: 0, parent: -1, depth: 0, kids: [] }], map = new Map(), of = new Int32Array(rec.parent.length);
+  for (let i = 1; i < of.length; i++) {   /* callers come before what they call */
+    const up = of[rec.parent[i]], p = rec.places[rec.place[i]], isLine = /^line -?\d+$/.test(p.name);
+    if (isLine && !lines) { of[i] = up; continue; }
+    const key = up + '|' + p.name + '|' + p.file + '|' + p.line;
+    let n = map.get(key);
+    if (n === undefined) { n = tree.length; map.set(key, n); tree.push({ name: p.name, file: p.file, line: p.line, isLine, parent: up, depth: tree[up].depth + 1, kids: [] }); tree[up].kids.push(n); }
+    of[i] = n;
+  }
+  return { tree, of };
+}
+function weigh(rec, t, from, to) {
+  for (const n of t.tree) n.self = n.total = 0;
+  for (const s of rec.samples) {
+    const w = Math.min(s.at + s.ms, to) - Math.max(s.at, from);
+    if (w > 0) t.tree[t.of[s.node]].self += w;
+  }
+  for (let i = t.tree.length - 1; i >= 0; i--) { const n = t.tree[i]; n.total += n.self; if (n.parent >= 0) t.tree[n.parent].total += n.total; }
+}
+function topList(t) {
+  const m = new Map();
+  t.tree.forEach((n, i) => {
+    if (!i || !n.total) return;
+    const k = n.name + '|' + n.file + '|' + n.line;
+    let r = m.get(k); if (!r) m.set(k, r = { name: n.name, file: n.file, line: n.line, self: 0, total: 0 });
+    r.self += n.self;
+    for (let p = n.parent; p > 0; p = t.tree[p].parent) { const q = t.tree[p]; if (q.name === n.name && q.file === n.file && q.line === n.line) return; }
+    r.total += n.total;   /* a method that calls itself counts once */
+  });
+  return [...m.values()];
+}
+</script>
+<script>
+const $ = id => document.getElementById(id), css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let rec, tree, sel = [0, 0], zoom = 0, boxes = [], order = 'self';
+const ROW = 20, f1 = x => x.toFixed(x < 10 ? 2 : 1);
+const frameMs = f => f.script + f.draw + f.wait;
+function fit(c, h) { const r = devicePixelRatio || 1, w = c.clientWidth; c.width = w * r; c.height = h * r; c.style.height = h + 'px'; const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h); return [g, w, h]; }
+function load(buf) {
+  $('bad').textContent = '';
+  try { rec = parseRecording(buf); if (!rec.samples.length) throw new Error('The recording is empty.'); }
+  catch (e) { rec = null; $('bad').textContent = e.message; $('empty').hidden = false; for (const s of ['sTime', 'sFlame', 'sTop']) $(s).hidden = true; return; }
+  const h = rec.head, sec = h.duration * h.unit / 1e6;
+  $('about').textContent = `${h.build || 'no label'} · ${h.engine} · ${h.made} · ${f1((rec.to - rec.from) / 1000)} s` + (rec.from > 1 ? ` (the last part of ${f1(sec)} s)` : '') +
+    ` · the recorder took ${(h.costUs / 1e4 / sec).toFixed(2)}%` + (h.full ? ' · a table was full, so some parts are merged' : '');
+  $('empty').hidden = true; for (const s of ['sTime', 'sFlame', 'sTop']) $(s).hidden = false;
+  tree = makeTree(rec, $('lines').checked); zoom = 0; select(rec.from, rec.to);
+}
+function select(a, b) { sel = [Math.max(rec.from, Math.min(a, b)), Math.min(rec.to, Math.max(a, b))]; weigh(rec, tree, ...sel); if (!tree.tree[zoom].total) zoom = 0; draw(); }
+const picked = () => rec.frames.filter(f => f.end > sel[0] && f.end <= sel[1]);
+function draw() { if (!rec) return; drawTime(); drawFacts(); drawFlame(); drawTop(); }
+const xOf = (t, w) => (t - rec.from) / (rec.to - rec.from) * (w - 52) + 52, tOf = (x, w) => rec.from + Math.max(0, Math.min(1, (x - 52) / (w - 52))) * (rec.to - rec.from);
+function drawTime() {
+  const [g, w, h] = fit($('time'), 150), base = h - 20, all = rec.frames.map(frameMs).sort((a, b) => a - b);
+  const top = Math.max(34, Math.min((all[Math.floor(all.length * .98)] || 34) * 1.25, 2000)), y = v => base - Math.min(v, top) / top * (base - 8);
+  g.font = '11px "Segoe UI", sans-serif'; g.lineWidth = 1;
+  /* One column per pixel, showing the slowest frame in it. */
+  const col = [];
+  for (const f of rec.frames) for (let x = Math.floor(xOf(f.end - frameMs(f), w)), e = Math.max(x + 1, Math.floor(xOf(f.end, w))); x < e; x++) if (x >= 52 && (!col[x] || frameMs(col[x]) < frameMs(f))) col[x] = f;
+  const cs = css('--script'), cd = css('--draw'), cw = css('--wait');
+  col.forEach((f, x) => { const a = f.script, b = a + f.draw, c = b + f.wait; g.fillStyle = cw; g.fillRect(x, y(c), 1, base - y(c)); g.fillStyle = cd; g.fillRect(x, y(b), 1, base - y(b)); g.fillStyle = cs; g.fillRect(x, y(a), 1, base - y(a)); });
+  g.textAlign = 'right';
+  for (const v of [16.7, 33.3, 100, 250, 500, 1000]) if (v < top && (v > top / 9)) { g.strokeStyle = css('--line'); g.beginPath(); g.moveTo(52, y(v) + .5); g.lineTo(w, y(v) + .5); g.stroke(); g.fillStyle = css('--dim'); g.fillText(Math.round(v) + ' ms', 46, y(v) + 4); }
+  g.fillStyle = css('--dim'); g.textAlign = 'center';
+  const span = (rec.to - rec.from) / 1000, step = [1, 2, 5, 10, 20, 30, 60].find(s => span / s <= 12) || 120;
+  for (let t = Math.ceil(rec.from / 1000 / step) * step; t * 1000 < rec.to; t += step) g.fillText(t + ' s', Math.max(64, Math.min(w - 14, xOf(t * 1000, w))), h - 4);
+  g.fillStyle = css('--pick'); g.fillRect(xOf(sel[0], w), 0, xOf(sel[1], w) - xOf(sel[0], w), base); g.strokeStyle = css('--accent'); g.strokeRect(xOf(sel[0], w) + .5, .5, Math.max(1, xOf(sel[1], w) - xOf(sel[0], w) - 1), base);
+}
+function drawFacts() {
+  const fs = picked(), n = fs.length, avg = k => fs.reduce((s, f) => s + (typeof k === 'function' ? k(f) : f[k]), 0) / (n || 1), ms = sel[1] - sel[0];
+  const item = (v, t) => `<span><b>${v}</b> ${t}</span>`;
+  $('facts').innerHTML = item(f1(ms / 1000) + ' s', 'selected') + (n ? item((n / ms * 1000).toFixed(1), 'FPS') + item(f1(avg(frameMs)), 'ms a frame') + item(f1(avg('script')), 'scripts') + item(f1(avg('draw')), 'listing') + item(f1(avg('wait')), 'waiting') +
+    item(f1(avg('gpu')), 'GPU (alongside)') + item(f1(avg('helper')), 'helper thread (alongside)') + item((Math.min(...fs.map(f => f.free)) / 1024).toFixed(1) + ' MB', 'least free memory') : item('0', 'finished frames: one long load'));
+}
+function color(n, hit) {
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  if (hit === false) return dark ? '#2b343a' : '#e6eaed';
+  if (n.parent < 0) return dark ? '#3a464e' : '#cfd7dd';
+  if (n.name[0] === '(') return dark ? '#56656f' : '#b9c4cc';
+  if (n.file === '[built in]') return dark ? '#3c6f86' : '#a5cfe0';
+  let h = 0; for (const c of n.file) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return `hsl(${14 + h % 42} ${dark ? 48 : 82}% ${dark ? 34 + h % 9 : 68 + h % 11}%)`;
+}
+function drawFlame() {
+  const q = $('find').value.trim().toLowerCase(), t = tree.tree, path = []; for (let p = zoom; p >= 0; p = t[p].parent) path.unshift(p);
+  const w0 = $('flame').clientWidth, all = t[zoom].total || 1; boxes = []; let deep = path.length;
+  path.forEach((i, d) => boxes.push({ i, x: 0, w: w0, d }));
+  (function walk(i, x, d) { let at = x; for (const k of t[i].kids.filter(k => t[k].total).sort((a, b) => t[b].total - t[a].total)) { const w = t[k].total / all * w0; if (w < .6) continue; boxes.push({ i: k, x: at, w, d }); deep = Math.max(deep, d + 1); walk(k, at, d + 1); at += w; } })(zoom, 0, path.length);
+  const [g] = fit($('flame'), deep * ROW + 2); g.font = '12px "Segoe UI", sans-serif'; g.textBaseline = 'middle';
+  const ink = matchMedia('(prefers-color-scheme: dark)').matches ? '#f0f3f5' : '#1d252c';
+  for (const b of boxes) {
+    const n = t[b.i], hit = q ? (n.name + ' ' + n.file).toLowerCase().includes(q) : undefined;
+    g.fillStyle = color(n, hit); g.fillRect(b.x, b.d * ROW, Math.max(.6, b.w - 1), ROW - 1);
+    if (b.w > 34) { g.save(); g.beginPath(); g.rect(b.x, b.d * ROW, b.w - 4, ROW); g.clip(); g.fillStyle = ink; g.fillText(n.name + (b.w > 190 && n.file && n.file[0] !== '[' ? '   ' + n.file : ''), b.x + 5, b.d * ROW + ROW / 2); g.restore(); }
+  }
+  $('zoomed').textContent = zoom ? 'Zoomed in on ' + t[zoom].name : '';
+}
+function cost(ms) { const n = picked().length; return (n ? f1(ms / n) + ' ms a frame, ' : f1(ms) + ' ms, ') + (ms / (sel[1] - sel[0]) * 100).toFixed(1) + '% of the time'; }
+function drawTop() {
+  const n = picked().length || 1, all = sel[1] - sel[0], rows = topList(tree).sort((a, b) => b[order] - a[order]).slice(0, 60), cell = (t, c) => { const d = document.createElement('td'); d.textContent = t; if (c) d.className = c; return d; };
+  $('rows').replaceChildren(...rows.map(r => { const tr = document.createElement('tr'); tr.append(cell((r.self / n).toFixed(2), 'n'), cell((r.self / all * 100).toFixed(1) + '%', 'n'), cell((r.total / n).toFixed(2), 'n'), cell(r.name), cell(r.file + (r.line && r.file ? ':' + r.line : ''))); return tr; }));
+  $('bySelf').setAttribute('aria-pressed', order === 'self'); $('byTotal').setAttribute('aria-pressed', order === 'total');
+}
+const boxAt = e => { const r = $('flame').getBoundingClientRect(), x = e.clientX - r.left, d = Math.floor((e.clientY - r.top) / ROW); return boxes.find(b => b.d === d && x >= b.x && x < b.x + b.w); };
+const tip = (e, text) => { const t = $('tip'); t.style.display = text ? 'block' : 'none'; if (!text) return; t.textContent = text; t.style.left = Math.min(e.clientX + 14, innerWidth - t.offsetWidth - 8) + 'px'; t.style.top = Math.min(e.clientY + 16, innerHeight - t.offsetHeight - 8) + 'px'; };
+$('flame').onmousemove = e => { const b = boxAt(e), n = b && tree.tree[b.i]; tip(e, n && `${n.name}\n${n.file ? n.file + (n.line ? ', line ' + n.line : '') + '\n' : ''}${cost(n.total)}\non its own: ${cost(n.self)}`); };
+$('flame').onmouseleave = $('time').onmouseleave = () => tip(null, '');
+$('flame').onclick = e => { const b = boxAt(e); if (b) { zoom = b.i; drawFlame(); } };
+let drag = null; const tx = e => tOf(e.clientX - $('time').getBoundingClientRect().left, $('time').clientWidth);
+$('time').onpointerdown = e => { drag = tx(e); $('time').setPointerCapture(e.pointerId); };
+$('time').onpointermove = e => { const t = tx(e); if (drag !== null && Math.abs(t - drag) > 1) select(drag, t); const f = rec.frames.find(f => f.end >= t); tip(e, f && `${f1(t / 1000)} s: ${f1(frameMs(f))} ms\nscripts ${f1(f.script)}, listing ${f1(f.draw)}, waiting ${f1(f.wait)}\nGPU ${f1(f.gpu)}, free memory ${(f.free / 1024).toFixed(1)} MB`); };
+$('time').onpointerup = () => { drag = null; };
+$('time').onkeydown = e => { const s = (rec.to - rec.from) / 50 * (e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0); if (s) { e.preventDefault(); const w = Math.min(sel[1] - sel[0], (rec.to - rec.from) / 10), a = Math.max(rec.from, Math.min(rec.to - w, (sel[1] - sel[0] > w ? rec.from : sel[0]) + s)); select(a, a + w); } };
+$('all').onclick = () => select(rec.from, rec.to);
+$('slow').onclick = () => { let best = 1e9, at = rec.from; const e = rec.frames.map(f => f.end); let j = 0; for (let i = 0; i < e.length; i++) { while (j < e.length && e[j] < e[i] + 1000) j++; if (e[i] + 1000 <= rec.to && j - i < best) { best = j - i; at = e[i]; } } select(at, at + 1000); };
+$('reset').onclick = () => { zoom = 0; drawFlame(); }; $('find').oninput = () => rec && drawFlame();
+$('lines').onchange = () => { if (!rec) return; tree = makeTree(rec, $('lines').checked); zoom = 0; select(...sel); };
+$('bySelf').onclick = () => { order = 'self'; drawTop(); }; $('byTotal').onclick = () => { order = 'total'; drawTop(); };
+$('pick').onchange = async e => { const f = e.target.files[0]; if (f) load(await f.arrayBuffer()); e.target.value = ''; };
+addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', async e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) load(await f.arrayBuffer()); });
+addEventListener('resize', draw); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', draw);
+</script>
+</body>
+</html>

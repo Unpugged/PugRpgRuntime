@@ -54,12 +54,15 @@ The engine provides:
 | `heap`, `pagealloc` | Memory: a heap that grows, and big blocks with their own pages |
 | `worker` | A helper thread on the New 3DS's third core. RpgMV3DS doesn't use it yet |
 | `heapcheck` | Test builds only (`make HEAPCHECK=1`): looks for whoever damages freed memory |
+| `perf` | Test builds only: the Record button, which records where the time goes |
 | `data/padart.bin` | The controller picture, drawn by `tools/make_pad_art.py` |
 
 | `tools/` | What it does |
 |---|---|
 | `build.sh` | The common part of each engine's `runtime/build.sh` |
 | `run_cia.ps1` | Runs a CIA in the Azahar emulator with its window hidden, and prints the log |
+| `perf_viewer.html` | Open it in a browser: shows a recording from the 3DS as a flame graph |
+| `perf_dump.js` | The same as text, with Node |
 | `pc_sample.py` | Samples where the CPU is, through Azahar |
 | `heapcheck_test.c` | Tries the free-memory check on a PC |
 
