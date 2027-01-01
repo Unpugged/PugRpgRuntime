@@ -17,12 +17,6 @@
 #include "loadscreen.h"
 #include "log.h"
 
-#ifdef HAVE_MRUBY
-#include "prof.h"
-#include "rgss/ruby.h"
-void mrb_compat_cache_stats(unsigned* hits, unsigned* misses, uint64_t* compile_ms, uint64_t* load_ms);
-#endif
-
 /* Loading counts as done once the game runs this many frames in a row, each quickly. */
 #define DONE_FRAMES   60
 #define FAST_FRAME_MS 100.0
@@ -222,13 +216,7 @@ static void finish(u64 at)
 	text(banner.frameBuffer, 0, 24, " to fill the top screen.", COL_TEXT);
 	GSPGPU_FlushDataCache(banner.frameBuffer, 320 * 240 * sizeof(u16));
 	log_printf("Loading took %.1f s\n", took / 1000.0);
-#ifdef HAVE_MRUBY
-	ruby_loading_done();
-	prof_loading_done();
-	uint64_t compile_ms = 0;
-	mrb_compat_cache_stats(NULL, NULL, &compile_ms, NULL);
-	log_printf("Compiling scripts took %.1f s\n", compile_ms / 1000.0);
-#endif
+	host_loading_done();
 
 	FILE* f = fopen(time_path, "w");
 	if (f) { fprintf(f, "%llu\n", (unsigned long long)took); fclose(f); }
