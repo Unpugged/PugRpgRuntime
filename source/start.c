@@ -8,6 +8,7 @@
 #include "heapcheck.h"
 #include "host.h"
 #include "log.h"
+#include "perf.h"
 #include "savepath.h"
 #include "start.h"
 
@@ -25,6 +26,8 @@ u32 __ctru_heap_size = 0;
 u32 __stacksize__ = 1024 * 1024;
 
 char save_dir[256];
+char perf_build[64];   /* perf.c writes these two into recordings */
+const char perf_git[] = RUNTIME_GIT;
 
 void wait_for_button(void)
 {
@@ -64,6 +67,9 @@ int main(int argc, char** argv)
 	manifest_get("Packaged", packaged, sizeof(packaged));
 	manifest_get("RuntimeMd5", elf_md5, sizeof(elf_md5));
 	bool logging = log_init(build);
+	char test[8];
+	perf_available = manifest_get("TestBuild", test, sizeof(test)) && test[0] == '1';
+	snprintf(perf_build, sizeof(perf_build), "%.63s", build);
 	log_printf("BUILD: %s | packaged %s | runtime git " RUNTIME_GIT ", md5 %.8s\n", build[0] ? build : "(no label)", packaged, elf_md5);
 	log_printf(HOST_NAME " runtime (built " __DATE__ " " __TIME__ ")\n");
 	if (!logging) boot_step("Warning: can't write the log in sdmc:/rpgcia/logs");
@@ -104,6 +110,7 @@ int main(int argc, char** argv)
 	controls_init();
 
 	engine_run(is_new);
+	perf_exit();
 
 	log_closing("game files");
 	if (R_SUCCEEDED(rc)) romfsExit();

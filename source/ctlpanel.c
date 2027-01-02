@@ -16,6 +16,7 @@
 #include "loadscreen.h"
 #include "log.h"
 #include "padart_bin.h"
+#include "perf.h"
 #include "screenshot.h"
 #include "stb_truetype.h"
 
@@ -734,37 +735,59 @@ out:
 /* ---------------------------------------------------------------- corner buttons */
 
 /* Two buttons, one above the other, right of the loading banner's text, and a third right of its
- * progress bar (loadscreen.c keeps the status line above it and the bar left of it). */
-enum { CORNER_COUNT = 3 };
-static const Rect corner[CORNER_COUNT] = { { 236, 2, 82, 17 }, { 236, 21, 82, 17 }, { 236, 54, 82, 17 } };
-static const char* const corner_name[CORNER_COUNT] = { "Controls", "Screen", "Screenshot" };
+ * progress bar (loadscreen.c keeps the status line above it and the bar left of it). Test builds have a
+ * fourth left of that one: it starts and stops the performance recorder (perf.h). */
+enum { CORNER_COUNT = 4, CORNER_RECORD = 3 };
+static const Rect corner[CORNER_COUNT] = { { 236, 2, 82, 17 }, { 236, 21, 82, 17 }, { 236, 54, 82, 17 }, { 150, 54, 82, 17 } };
+static const char* const corner_name[CORNER_COUNT] = { "Controls", "Screen", "Screenshot", "Record" };
+#define C_RECORDING RGB565(24, 8, 6)
 
 /* Straight to the screen, with the console's font: no memory needed. */
-void ctlpanel_draw_button(void)
+static void draw_corner(int i)
 {
 	u16* fb = (u16*)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
 	const ConsoleFont* f = &consoleGetDefault()->font;
+	const Rect c = corner[i];
+	const bool red = i == CORNER_RECORD && perf_recording();
+	char label[16];
+	snprintf(label, sizeof(label), "%s", corner_name[i]);
+	if (red) snprintf(label, sizeof(label), "Stop %lu:%02lu", perf_seconds() / 60 % 100, perf_seconds() % 60);
+	for (int y = c.y; y < c.y + c.h; y++)
+		for (int x = c.x; x < c.x + c.w; x++)
+		{
+			bool edge = y == c.y || y == c.y + c.h - 1 || x == c.x || x == c.x + c.w - 1;
+			fb[x * H + (H - 1 - y)] = edge ? C_LINE_ON : red ? C_RECORDING : C_KEY_ON;
+		}
+	int x0 = c.x + (c.w - 8 * (int)strlen(label)) / 2, y0 = c.y + (c.h - 8) / 2;
+	for (const char* s = label; *s; s++, x0 += 8)
+		for (int row = 0; row < 8; row++)
+			for (int col = 0; col < 8; col++)
+				if (f->gfx[8 * (*s - f->asciiOffset) + row] & (0x80 >> col)) fb[(x0 + col) * H + (H - 1 - y0 - row)] = C_WHITE;
+	GSPGPU_FlushDataCache(fb + c.x * H, c.w * H * sizeof(u16));
+}
+
+void ctlpanel_draw_button(void)
+{
 	for (int i = 0; i < CORNER_COUNT; i++)
+		if (i != CORNER_RECORD || perf_available) draw_corner(i);
+}
+
+static void record_tapped(void)
+{
+	char name[64];
+	if (!perf_recording())
 	{
-		Rect c = corner[i];
-		for (int y = c.y; y < c.y + c.h; y++)
-			for (int x = c.x; x < c.x + c.w; x++)
-			{
-				bool edge = y == c.y || y == c.y + c.h - 1 || x == c.x || x == c.x + c.w - 1;
-				fb[x * H + (H - 1 - y)] = edge ? C_LINE_ON : C_KEY_ON;
-			}
-		int x0 = c.x + (c.w - 8 * (int)strlen(corner_name[i])) / 2, y0 = c.y + (c.h - 8) / 2;
-		for (const char* s = corner_name[i]; *s; s++, x0 += 8)
-			for (int row = 0; row < 8; row++)
-				for (int col = 0; col < 8; col++)
-					if (f->gfx[8 * (*s - f->asciiOffset) + row] & (0x80 >> col)) fb[(x0 + col) * H + (H - 1 - y0 - row)] = C_WHITE;
+		if (!perf_start()) graphics_notice("Not enough memory to record", 3.0f);
 	}
-	GSPGPU_FlushDataCache(fb, W * H * sizeof(u16));
+	else graphics_notice(perf_stop(name, sizeof(name)) ? "Recording saved in rpgcia/logs" : "Couldn't save the recording (see the log)", 3.0f);
+	draw_corner(CORNER_RECORD);
 }
 
 bool ctlpanel_update(void)
 {
 	static bool was_touching;
+	static u32 shown;
+	if (perf_recording() && perf_seconds() != shown) { shown = perf_seconds(); draw_corner(CORNER_RECORD); }
 	int x = 0, y = 0;
 	bool touch = controls_touch(&x, &y), tap = touch && !was_touching;
 	was_touching = touch;
@@ -777,6 +800,7 @@ bool ctlpanel_update(void)
 		graphics_notice(screenshot_take(name, sizeof(name)) ? "Screenshot saved in rpgcia/screenshots"
 		                                                    : "Couldn't save the screenshot (see the log)", 3.0f);
 	}
+	else if (perf_available && inside(corner[CORNER_RECORD], x, y)) record_tapped();
 	else return false;
 	was_touching = true;
 	return true;

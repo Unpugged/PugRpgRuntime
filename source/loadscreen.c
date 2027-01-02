@@ -16,6 +16,7 @@
 #include "host.h"
 #include "loadscreen.h"
 #include "log.h"
+#include "perf.h"
 
 /* Loading counts as done once the game runs this many frames in a row, each quickly. */
 #define DONE_FRAMES   60
@@ -25,7 +26,7 @@
 #define TEXT_Y   40
 #define BAR_X    16
 #define BAR_Y    56
-#define BAR_W    212   /* the Screenshot button is right of it (ctlpanel.c) */
+#define BAR_W    (perf_available ? 126 : 212)   /* the Record and Screenshot buttons are right of it (ctlpanel.c) */
 #define BAR_H    12
 #define RULE_Y   76
 
